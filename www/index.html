@@ -2278,6 +2278,7 @@
     flex: 1 1 100% !important;
     min-height: 0 !important;
     padding: 0 !important;
+    background-color: var(--md-surface-lowest) !important;
     position: relative !important;
     overflow: hidden !important;
   }
@@ -2337,13 +2338,15 @@
   }
   #folio-obsidian-live .cm-content {
     background: transparent !important;
-    padding: 24px clamp(22px, 4vw, 48px) 140px clamp(22px, 4vw, 48px);
+    max-width: calc(74ch + 64px);
+    width: 100%;
+    margin: 0 auto;
+    padding: 26px 32px 140px 32px;
     caret-color: var(--md-primary);
     font-family: var(--editor-font-family, var(--font-body));
     font-size: var(--editor-font-size, 16px);
     line-height: var(--editor-line-height, 1.68);
     min-height: 100%;
-    width: 100%;
     box-sizing: border-box;
   }
   #folio-obsidian-live .cm-line {
@@ -2352,7 +2355,7 @@
   }
   #folio-obsidian-live .cm-lp-active-line,
   #folio-obsidian-live .cm-activeLine {
-    background: color-mix(in srgb, var(--md-primary) 9%, transparent) !important;
+    background: transparent !important;
   }
   #folio-obsidian-live .cm-cursor,
   #folio-obsidian-live .cm-dropCursor {
@@ -2422,104 +2425,51 @@
     color: var(--md-primary);
   }
 
-  /* Fenced / indented code blocks (Material 3 tonal surface + rounded corners) */
+  /* Fenced code blocks — collapsed widget uses exact Read mode .code-block-wrap classes */
+  #folio-obsidian-live .cm-lp-code-card {
+    cursor: text;
+  }
+  #folio-obsidian-live .cm-lp-code-card .code-block-head {
+    cursor: pointer;
+    user-select: none;
+  }
+  #folio-obsidian-live .cm-lp-code-card pre code {
+    font-family: var(--font-mono);
+    font-size: inherit;
+    line-height: inherit;
+  }
+
+  /* Active / editing fenced code block lines */
   #folio-obsidian-live .cm-lp-code-block {
     font-family: var(--font-mono, "JetBrains Mono", ui-monospace, monospace);
-    font-size: 0.88em;
-    line-height: 1.58;
-    background: var(--md-surface-container);
+    font-size: 0.84rem;
+    line-height: 1.6;
+    tab-size: 2;
+    background-color: var(--md-surface-low);
+    border-left: 1px solid var(--md-outline-variant);
+    border-right: 1px solid var(--md-outline-variant);
     padding-left: 16px;
     padding-right: 16px;
     border-radius: 0;
     color: var(--md-on-surface);
   }
   #folio-obsidian-live .cm-lp-code-first {
-    border-top-left-radius: 14px;
-    border-top-right-radius: 14px;
-    padding-top: 10px;
-    margin-top: 8px;
+    border-top: 1px solid var(--md-outline-variant);
+    border-top-left-radius: 20px;
+    border-top-right-radius: 20px;
+    padding-top: 12px;
+    margin-top: 1.1em;
   }
   #folio-obsidian-live .cm-lp-code-last {
-    border-bottom-left-radius: 14px;
-    border-bottom-right-radius: 14px;
-    padding-bottom: 12px;
-    margin-bottom: 8px;
-  }
-  #folio-obsidian-live .cm-lp-code-header-line {
-    border-top-left-radius: 14px;
-    border-top-right-radius: 14px;
-    padding: 0 !important;
-    margin-top: 8px;
-    background: var(--md-surface-high);
-    border-bottom: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
-  }
-  #folio-obsidian-live .cm-lp-code-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 7px 12px 7px 14px;
-    font-family: var(--font-body, system-ui, sans-serif);
-    user-select: none;
-    cursor: pointer;
-  }
-  #folio-obsidian-live .cm-lp-code-lang {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 10px;
-    border-radius: 9999px;
-    background: var(--md-primary-container);
-    color: var(--md-on-primary-container);
-    font-family: var(--font-mono, "JetBrains Mono", ui-monospace, monospace);
-    font-size: 0.72rem;
-    font-weight: 700;
-    letter-spacing: 0.03em;
-    text-transform: lowercase;
-    line-height: 1.4;
-  }
-  #folio-obsidian-live .cm-lp-code-copy {
-    border: 1px solid color-mix(in srgb, var(--md-outline-variant) 65%, transparent);
-    background: var(--md-surface-container);
-    color: var(--md-on-surface-variant);
-    border-radius: 9999px;
-    padding: 3px 11px;
-    font-family: var(--font-display, system-ui, sans-serif);
-    font-size: 0.72rem;
-    font-weight: 700;
-    line-height: 1.4;
-    cursor: pointer;
-    transition:
-      background-color 160ms var(--motion-standard, cubic-bezier(0.2, 0, 0, 1)),
-      color 160ms var(--motion-standard, cubic-bezier(0.2, 0, 0, 1)),
-      border-color 160ms var(--motion-standard, cubic-bezier(0.2, 0, 0, 1)),
-      transform 200ms var(--motion-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
-  }
-  #folio-obsidian-live .cm-lp-code-copy:hover {
-    background: var(--md-primary-container);
-    color: var(--md-on-primary-container);
-    border-color: transparent;
-  }
-  #folio-obsidian-live .cm-lp-code-copy:active {
-    transform: scale(0.93);
-  }
-  #folio-obsidian-live .cm-lp-code-copy.is-copied {
-    background: var(--md-primary);
-    color: var(--md-on-primary);
-    border-color: transparent;
+    border-bottom: 1px solid var(--md-outline-variant);
+    border-bottom-left-radius: 20px;
+    border-bottom-right-radius: 20px;
+    padding-bottom: 14px;
+    margin-bottom: 1.1em;
   }
   #folio-obsidian-live .cm-lp-code-fence-line {
     color: var(--md-on-surface-variant);
     opacity: 0.75;
-  }
-  #folio-obsidian-live .cm-lp-code-fence-hidden {
-    height: 0 !important;
-    min-height: 0 !important;
-    line-height: 0 !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    font-size: 0 !important;
-    overflow: hidden !important;
-    border-radius: 0 !important;
   }
 
   /* Material 3 Syntax Highlighting Tokens (Dark & Light adaptive) */
@@ -6726,7 +6676,7 @@ Start writing your thoughts here...
 })();
 </script>
 
-<script src="./cm6-live.js"></script>
+<script src="./cm6-live.js?v=3"></script>
 <script id="FOLIO_OBSIDIAN_LIVE_JS">
 (function () {
   const EDITOR_STYLE_KEY = "folio_m3_editor_style"; // "classic" (default OFF) | "obsidian"
@@ -6872,7 +6822,7 @@ Start writing your thoughts here...
     textareaEl = document.getElementById("md-editor");
     if (!textareaEl || !textareaEl.parentElement) return;
     if (!window.FolioCM6Live || typeof window.FolioCM6Live.createEditor !== "function") {
-      console.error("[Folio M3] cm6-live.js failed to load; falling back to classic editor.");
+      console.error("[Folio M3] cm6-live.js?v=3 failed to load; falling back to classic editor.");
       document.documentElement.dataset.editorStyle = "classic";
       return;
     }
