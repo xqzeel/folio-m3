@@ -15,10 +15,57 @@ import {
   undo,
   redo,
 } from "@codemirror/commands";
-import { syntaxTree, indentOnInput } from "@codemirror/language";
+import {
+  syntaxTree,
+  indentOnInput,
+  HighlightStyle,
+  syntaxHighlighting,
+  StreamLanguage,
+} from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { GFM, Table } from "@lezer/markdown";
+import { tags as t } from "@lezer/highlight";
+import { javascript } from "@codemirror/lang-javascript";
+import { python } from "@codemirror/lang-python";
+import { html } from "@codemirror/lang-html";
+import { css } from "@codemirror/lang-css";
+import { json } from "@codemirror/lang-json";
+import { rust } from "@codemirror/lang-rust";
+import { cpp } from "@codemirror/lang-cpp";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
+
+const LANG_MAP = new Map();
+function registerLang(aliases, lang) {
+  for (const a of aliases) LANG_MAP.set(a, lang);
+}
+registerLang(["js", "javascript", "mjs", "cjs"], javascript().language);
+registerLang(["jsx"], javascript({ jsx: true }).language);
+registerLang(["ts", "typescript"], javascript({ typescript: true }).language);
+registerLang(["tsx"], javascript({ typescript: true, jsx: true }).language);
+registerLang(["py", "python", "python3"], python().language);
+registerLang(["html", "htm", "svg", "xml"], html().language);
+registerLang(["css", "scss"], css().language);
+registerLang(["json", "jsonc"], json().language);
+registerLang(["rs", "rust"], rust().language);
+registerLang(["cpp", "c++", "c", "h", "hpp", "cc", "cxx"], cpp().language);
+registerLang(["bash", "sh", "shell", "zsh", "console"], StreamLanguage.define(shell));
+
+function resolveCodeLanguage(info) {
+  const key = (info || "").trim().split(/\s+/)[0].toLowerCase();
+  return LANG_MAP.get(key) || null;
+}
+
+const folioHighlightStyle = HighlightStyle.define([
+  { tag: [t.keyword, t.controlKeyword, t.operatorKeyword, t.definitionKeyword, t.moduleKeyword, t.modifier], class: "cm-tok-keyword" },
+  { tag: [t.string, t.special(t.string), t.regexp, t.character], class: "cm-tok-string" },
+  { tag: [t.number, t.integer, t.float, t.bool, t.null, t.atom], class: "cm-tok-number" },
+  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], class: "cm-tok-comment" },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], class: "cm-tok-function" },
+  { tag: [t.typeName, t.className, t.tagName, t.namespace], class: "cm-tok-type" },
+  { tag: [t.attributeName, t.propertyName, t.labelName], class: "cm-tok-attr" },
+  { tag: [t.operator, t.punctuation, t.bracket, t.angleBracket], class: "cm-tok-punct" },
+]);
 
 const ExternalSync = Annotation.define();
 
@@ -153,6 +200,100 @@ class WikiLinkWidget extends WidgetType {
 
   ignoreEvent(event) {
     if (event.altKey) return false;
+    return event.type === "mousedown" || event.type === "click";
+  }
+}
+
+class CodeHeaderWidget extends WidgetType {
+  constructor(lang, codeText, openLineFrom) {
+    super();
+    this.lang = lang || "code";
+    this.codeText = codeText;
+    this.openLineFrom = openLineFrom;
+  }
+
+  eq(other) {
+    return (
+      other.lang === this.lang &&
+      other.codeText === this.codeText &&
+      other.openLineFrom === this.openLineFrom
+    );
+  }
+
+  toDOM(view) {
+    const bar = document.createElement("div");
+    bar.className = "cm-lp-code-header";
+
+    const pill = document.createElement("span");
+    pill.className = "cm-lp-code-lang";
+    pill.textContent = this.lang;
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "cm-lp-code-copy";
+    copyBtn.textContent = "Copy";
+    copyBtn.setAttribute("aria-label", "Copy code block");
+
+    const doCopy = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const text = this.codeText;
+      const onCopied = () => {
+        copyBtn.textContent = "Copied!";
+        copyBtn.classList.add("is-copied");
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+          copyBtn.classList.remove("is-copied");
+        }, 1500);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(onCopied).catch(() => {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand("copy"); } catch (_) {}
+          document.body.removeChild(ta);
+          onCopied();
+        });
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch (_) {}
+        document.body.removeChild(ta);
+        onCopied();
+      }
+    };
+
+    copyBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    copyBtn.addEventListener("click", doCopy);
+
+    // Clicking the header bar outside the copy button reveals the raw fence line for editing
+    bar.addEventListener("mousedown", (e) => {
+      if (e.target.closest(".cm-lp-code-copy")) return;
+      e.preventDefault();
+      view.dispatch({
+        selection: { anchor: this.openLineFrom },
+        scrollIntoView: true,
+      });
+      view.focus();
+    });
+
+    bar.appendChild(pill);
+    bar.appendChild(copyBtn);
+    return bar;
+  }
+
+  ignoreEvent(event) {
     return event.type === "mousedown" || event.type === "click";
   }
 }
@@ -502,17 +643,72 @@ function createLivePreviewPlugin(onWikiLinkClick) {
                 codeRanges.push({ from: nFrom, to: nTo });
                 const startLine = doc.lineAt(nFrom).number;
                 const endLine = doc.lineAt(Math.max(nFrom, nTo - 1)).number;
+
+                // Check if any cursor/selection range intersects this code block
+                let blockActive = false;
+                for (let rIdx = 0; rIdx < state.selection.ranges.length; rIdx++) {
+                  const r = state.selection.ranges[rIdx];
+                  if (r.from <= nTo && r.to >= nFrom) {
+                    blockActive = true;
+                    break;
+                  }
+                }
+
+                const openLine = doc.line(startLine);
+                const closeLine = doc.line(endLine);
+                const openFenceMatch = openLine.text.match(/^\s*(?:```|~~~)\s*([^\s`~]*)/);
+                const hasOpenFence = name === "FencedCode" && !!openFenceMatch;
+                const hasCloseFence =
+                  name === "FencedCode" &&
+                  endLine > startLine &&
+                  /^\s*(?:```|~~~)\s*$/.test(closeLine.text);
+
+                const langLabel = (openFenceMatch && openFenceMatch[1]) || "code";
+
+                // Extract inner code text for the one-tap Copy button
+                const bodyStartLine = hasOpenFence ? startLine + 1 : startLine;
+                const bodyEndLine = hasCloseFence ? endLine - 1 : endLine;
+                const codeBodyText =
+                  bodyStartLine <= bodyEndLine
+                    ? doc.sliceString(doc.line(bodyStartLine).from, doc.line(bodyEndLine).to)
+                    : "";
+
                 for (let ln = startLine; ln <= endLine; ln++) {
-                  if (!codeBlockLines.has(ln)) {
-                    codeBlockLines.add(ln);
-                    const lObj = doc.line(ln);
-                    const isFence = /^\s*(```|~~~)/.test(lObj.text);
+                  if (codeBlockLines.has(ln)) continue;
+                  codeBlockLines.add(ln);
+                  const lObj = doc.line(ln);
+
+                  if (!blockActive && hasOpenFence && ln === startLine) {
                     decos.push(
                       Decoration.line({
-                        class: isFence
-                          ? "cm-lp-code-block cm-lp-code-fence-line"
-                          : "cm-lp-code-block",
+                        class: "cm-lp-code-block cm-lp-code-header-line",
                       }).range(lObj.from)
+                    );
+                    safeReplace(lObj.from, lObj.to, {
+                      widget: new CodeHeaderWidget(langLabel, codeBodyText, lObj.from),
+                    });
+                  } else if (!blockActive && hasCloseFence && ln === endLine) {
+                    decos.push(
+                      Decoration.line({
+                        class: "cm-lp-code-fence-hidden",
+                      }).range(lObj.from)
+                    );
+                    safeReplace(lObj.from, lObj.to);
+                  } else {
+                    const classes = ["cm-lp-code-block"];
+                    const isFence =
+                      (hasOpenFence && ln === startLine) ||
+                      (hasCloseFence && ln === endLine);
+                    if (isFence) classes.push("cm-lp-code-fence-line");
+                    if (ln === startLine) classes.push("cm-lp-code-first");
+                    if (
+                      ln === endLine ||
+                      (!blockActive && hasCloseFence && ln === endLine - 1)
+                    ) {
+                      classes.push("cm-lp-code-last");
+                    }
+                    decos.push(
+                      Decoration.line({ class: classes.join(" ") }).range(lObj.from)
                     );
                   }
                 }
@@ -1117,7 +1313,9 @@ function buildExtensions({ onDocChange, onWikiLinkClick }) {
     markdown({
       base: markdownLanguage,
       extensions: [GFM, Table],
+      codeLanguages: resolveCodeLanguage,
     }),
+    syntaxHighlighting(folioHighlightStyle),
     EditorView.lineWrapping,
     placeholder("Start writing…"),
     createTablePreviewField(onWikiLinkClick),
