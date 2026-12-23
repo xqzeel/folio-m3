@@ -1,0 +1,14 @@
+{
+  "appId": "com.xqzeel.foliom3",
+  "appName": "Folio M3",
+  "webDir": "www",
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 0,
+      "launchFadeOutDuration": 0,
+      "launchAutoHide": true,
+      "backgroundColor": "#14111C",
+      "showSpinner": false
+    }
+  }
+}
