@@ -25,7 +25,7 @@ import {
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { GFM, Table } from "@lezer/markdown";
-import { tags as t } from "@lezer/highlight";
+import { tags as t, highlightTree } from "@lezer/highlight";
 import { javascript } from "@codemirror/lang-javascript";
 import { python } from "@codemirror/lang-python";
 import { html } from "@codemirror/lang-html";
@@ -160,20 +160,25 @@ class BulletWidget extends WidgetType {
 }
 
 class WikiLinkWidget extends WidgetType {
-  constructor(target, label, onWikiLinkClick) {
+  constructor(target, label, onWikiLinkClick, isMissing = false) {
     super();
     this.target = target;
     this.label = label;
     this.onWikiLinkClick = onWikiLinkClick;
+    this.isMissing = isMissing;
   }
 
   eq(other) {
-    return other.target === this.target && other.label === this.label;
+    return (
+      other.target === this.target &&
+      other.label === this.label &&
+      other.isMissing === this.isMissing
+    );
   }
 
   toDOM() {
     const el = document.createElement("span");
-    el.className = "cm-lp-wikilink";
+    el.className = this.isMissing ? "cm-lp-wikilink is-missing" : "cm-lp-wikilink";
     el.textContent = this.label;
     el.dataset.wikilink = this.target;
     el.setAttribute("role", "link");
@@ -204,33 +209,47 @@ class WikiLinkWidget extends WidgetType {
   }
 }
 
-class CodeHeaderWidget extends WidgetType {
-  constructor(lang, codeText, openLineFrom) {
+class CodeBlockWidget extends WidgetType {
+  constructor(lang, codeText, from, to) {
     super();
     this.lang = lang || "code";
     this.codeText = codeText;
-    this.openLineFrom = openLineFrom;
+    this.from = from;
+    this.to = to;
   }
 
   eq(other) {
     return (
       other.lang === this.lang &&
       other.codeText === this.codeText &&
-      other.openLineFrom === this.openLineFrom
+      other.from === this.from &&
+      other.to === this.to
     );
   }
 
   toDOM(view) {
-    const bar = document.createElement("div");
-    bar.className = "cm-lp-code-header";
+    const wrap = document.createElement("div");
+    wrap.className = "code-block-wrap cm-lp-code-card";
 
-    const pill = document.createElement("span");
-    pill.className = "cm-lp-code-lang";
-    pill.textContent = this.lang;
+    const head = document.createElement("div");
+    head.className = "code-block-head";
+
+    const langLabel = document.createElement("span");
+    langLabel.className = "code-lang-pill";
+
+    const dot = document.createElement("span");
+    dot.className = "code-lang-dot";
+    dot.setAttribute("aria-hidden", "true");
+
+    const langText = document.createElement("span");
+    langText.textContent = (this.lang || "text").toUpperCase();
+
+    langLabel.appendChild(dot);
+    langLabel.appendChild(langText);
 
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
-    copyBtn.className = "cm-lp-code-copy";
+    copyBtn.className = "copy-code-btn";
     copyBtn.textContent = "Copy";
     copyBtn.setAttribute("aria-label", "Copy code block");
 
@@ -240,10 +259,8 @@ class CodeHeaderWidget extends WidgetType {
       const text = this.codeText;
       const onCopied = () => {
         copyBtn.textContent = "Copied!";
-        copyBtn.classList.add("is-copied");
         setTimeout(() => {
           copyBtn.textContent = "Copy";
-          copyBtn.classList.remove("is-copied");
         }, 1500);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -277,25 +294,133 @@ class CodeHeaderWidget extends WidgetType {
     });
     copyBtn.addEventListener("click", doCopy);
 
-    // Clicking the header bar outside the copy button reveals the raw fence line for editing
-    bar.addEventListener("mousedown", (e) => {
-      if (e.target.closest(".cm-lp-code-copy")) return;
+    head.appendChild(langLabel);
+    head.appendChild(copyBtn);
+
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+
+    // Apply Material 3 syntax highlighting synchronously via Lezer
+    const langObj = resolveCodeLanguage(this.lang);
+    if (langObj && this.codeText.length > 0) {
+      const tree = langObj.parser.parse(this.codeText);
+      let pos = 0;
+      highlightTree(tree, folioHighlightStyle, (from, to, classes) => {
+        if (from > pos) {
+          code.appendChild(document.createTextNode(this.codeText.slice(pos, from)));
+        }
+        const span = document.createElement("span");
+        span.className = classes;
+        span.textContent = this.codeText.slice(from, to);
+        code.appendChild(span);
+        pos = to;
+      });
+      if (pos < this.codeText.length) {
+        code.appendChild(document.createTextNode(this.codeText.slice(pos)));
+      }
+    } else {
+      code.textContent = this.codeText;
+    }
+
+    pre.appendChild(code);
+    wrap.appendChild(head);
+    wrap.appendChild(pre);
+
+    // Clicking anywhere on the code card (outside Copy) enters edit mode smoothly
+    wrap.addEventListener("mousedown", (e) => {
+      if (e.target.closest(".copy-code-btn")) return;
       e.preventDefault();
+      const doc = view.state.doc;
+      const startLine = doc.lineAt(this.from).number;
+      const targetLineNum = e.target.closest(".code-block-head")
+        ? startLine
+        : Math.min(doc.lines, startLine + 1);
+      const targetLine = doc.line(targetLineNum);
       view.dispatch({
-        selection: { anchor: this.openLineFrom },
+        selection: { anchor: targetLine.from },
         scrollIntoView: true,
       });
       view.focus();
     });
 
-    bar.appendChild(pill);
-    bar.appendChild(copyBtn);
-    return bar;
+    return wrap;
   }
 
   ignoreEvent(event) {
     return event.type === "mousedown" || event.type === "click";
   }
+}
+
+function buildCodeBlockDecorations(state) {
+  const decos = [];
+  const doc = state.doc;
+  const ranges = state.selection.ranges;
+
+  syntaxTree(state).iterate({
+    enter: (node) => {
+      if (node.name !== "FencedCode") return;
+      const nFrom = node.from;
+      const nTo = node.to;
+
+      // Keep raw editable fenced code when any cursor/selection intersects the block
+      for (let i = 0; i < ranges.length; i++) {
+        const r = ranges[i];
+        if (r.from <= nTo && r.to >= nFrom) {
+          return false;
+        }
+      }
+
+      const startLine = doc.lineAt(nFrom).number;
+      const endLine = doc.lineAt(Math.max(nFrom, nTo - 1)).number;
+      const openLine = doc.line(startLine);
+      const closeLine = doc.line(endLine);
+      const openMatch = openLine.text.match(/^\s*(?:```|~~~)\s*([^\s`~]*)/);
+      if (!openMatch) return false;
+
+      const hasCloseFence =
+        endLine > startLine && /^\s*(?:```|~~~)\s*$/.test(closeLine.text);
+      const lang = openMatch[1] || "text";
+      const bodyStart = startLine + 1;
+      const bodyEnd = hasCloseFence ? endLine - 1 : endLine;
+      const codeText =
+        bodyStart <= bodyEnd
+          ? doc.sliceString(doc.line(bodyStart).from, doc.line(bodyEnd).to)
+          : "";
+
+      decos.push(
+        Decoration.replace({
+          widget: new CodeBlockWidget(lang, codeText, nFrom, nTo),
+          block: true,
+        }).range(nFrom, nTo)
+      );
+      return false;
+    },
+  });
+
+  return Decoration.set(decos, true);
+}
+
+function createCodeBlockPreviewField() {
+  return StateField.define({
+    create(state) {
+      return buildCodeBlockDecorations(state);
+    },
+    update(decos, tr) {
+      if (
+        tr.docChanged ||
+        tr.selection ||
+        syntaxTree(tr.startState) !== syntaxTree(tr.state)
+      ) {
+        const next = buildCodeBlockDecorations(tr.state);
+        if (!tr.docChanged && decos.size === 0 && next.size === 0) {
+          return decos;
+        }
+        return next;
+      }
+      return decos;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
 }
 
 /* ============================================================================
@@ -338,9 +463,9 @@ function parseTableAlignments(delimLine) {
   });
 }
 
-function appendInlineMarkdown(container, text, onWikiLinkClick) {
+function appendInlineMarkdown(container, text, onWikiLinkClick, doesNoteExist) {
   const tokenRe =
-    /`([^`]+)`|\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|~~(.+?)~~|\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/g;
+    /`([^`]+)`|\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|~~(.+?)~~|\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]|(^|\s)(#[a-zA-Z][a-zA-Z0-9_/-]{0,30})\b/g;
   let lastIndex = 0;
   let m;
   while ((m = tokenRe.exec(text)) !== null) {
@@ -374,8 +499,9 @@ function appendInlineMarkdown(container, text, onWikiLinkClick) {
     } else if (m[6] !== undefined) {
       const target = m[6].trim();
       const label = (m[7] || m[6]).trim();
+      const isMissing = typeof doesNoteExist === "function" ? !doesNoteExist(target) : false;
       const pill = document.createElement("span");
-      pill.className = "cm-lp-wikilink";
+      pill.className = isMissing ? "cm-lp-wikilink is-missing" : "cm-lp-wikilink";
       pill.dataset.wikilink = target;
       pill.textContent = label;
       pill.addEventListener("mousedown", (e) => {
@@ -391,6 +517,14 @@ function appendInlineMarkdown(container, text, onWikiLinkClick) {
         if (typeof onWikiLinkClick === "function") onWikiLinkClick(target);
       });
       container.appendChild(pill);
+    } else if (m[9] !== undefined) {
+      if (m[8]) {
+        container.appendChild(document.createTextNode(m[8]));
+      }
+      const tag = document.createElement("span");
+      tag.className = "md-tag cm-lp-tag-pill";
+      tag.textContent = m[9];
+      container.appendChild(tag);
     }
     lastIndex = tokenRe.lastIndex;
   }
@@ -399,13 +533,177 @@ function appendInlineMarkdown(container, text, onWikiLinkClick) {
   }
 }
 
+/* ============================================================================
+   CALLOUT BLOCK WIDGET & STATEFIELD (> [!NOTE], > [!TIP], etc.)
+   ============================================================================ */
+
+class CalloutWidget extends WidgetType {
+  constructor(kind, title, bodyLines, from, to, onWikiLinkClick, doesNoteExist) {
+    super();
+    this.kind = kind;
+    this.title = title;
+    this.bodyLines = bodyLines;
+    this.from = from;
+    this.to = to;
+    this.onWikiLinkClick = onWikiLinkClick;
+    this.doesNoteExist = doesNoteExist;
+  }
+
+  eq(other) {
+    if (
+      other.kind !== this.kind ||
+      other.title !== this.title ||
+      other.from !== this.from ||
+      other.to !== this.to ||
+      other.bodyLines.length !== this.bodyLines.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < this.bodyLines.length; i++) {
+      if (other.bodyLines[i] !== this.bodyLines[i]) return false;
+    }
+    return true;
+  }
+
+  toDOM(view) {
+    const card = document.createElement("div");
+    card.className = `md-callout ${this.kind} cm-lp-callout-card`;
+
+    const focusRawLine = (lineOffset) => {
+      const doc = view.state.doc;
+      const startLine = doc.lineAt(this.from).number;
+      const targetLineNum = Math.min(doc.lines, startLine + lineOffset);
+      const targetLine = doc.line(targetLineNum);
+      view.dispatch({
+        selection: { anchor: targetLine.from },
+        scrollIntoView: true,
+      });
+      view.focus();
+    };
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "md-callout-title";
+    titleEl.textContent = this.title;
+    titleEl.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      focusRawLine(0);
+    });
+    card.appendChild(titleEl);
+
+    this.bodyLines.forEach((lineText, idx) => {
+      const p = document.createElement("p");
+      appendInlineMarkdown(p, lineText, this.onWikiLinkClick, this.doesNoteExist);
+      p.addEventListener("mousedown", (e) => {
+        if (e.target.closest(".cm-lp-wikilink")) return;
+        e.preventDefault();
+        focusRawLine(idx + 1);
+      });
+      card.appendChild(p);
+    });
+
+    card.addEventListener("mousedown", (e) => {
+      if (e.target.closest(".cm-lp-wikilink") || e.target.closest("p") || e.target.closest(".md-callout-title")) {
+        return;
+      }
+      e.preventDefault();
+      focusRawLine(0);
+    });
+
+    return card;
+  }
+
+  ignoreEvent(event) {
+    return event.type === "mousedown" || event.type === "click";
+  }
+}
+
+function buildCalloutDecorations(state, onWikiLinkClick, doesNoteExist) {
+  const decos = [];
+  const doc = state.doc;
+  const ranges = state.selection.ranges;
+
+  syntaxTree(state).iterate({
+    enter: (node) => {
+      if (node.name !== "Blockquote") return;
+      const bFrom = node.from;
+      const bTo = node.to;
+
+      // Keep raw editable callout lines when any cursor/selection intersects the blockquote
+      for (let i = 0; i < ranges.length; i++) {
+        const r = ranges[i];
+        if (r.from <= bTo && r.to >= bFrom) {
+          return false;
+        }
+      }
+
+      const startLine = doc.lineAt(bFrom).number;
+      const endLine = doc.lineAt(Math.max(bFrom, bTo - 1)).number;
+      const strippedLines = [];
+      for (let ln = startLine; ln <= endLine; ln++) {
+        strippedLines.push(doc.line(ln).text.replace(/^\s*>\s?/, ""));
+      }
+
+      const calloutMatch = strippedLines[0]?.match(
+        /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i
+      );
+      if (!calloutMatch) return false;
+
+      const kind = calloutMatch[1].toLowerCase();
+      const title = (calloutMatch[2] || "").trim() || calloutMatch[1].toUpperCase();
+      const bodyLines = strippedLines.slice(1);
+
+      decos.push(
+        Decoration.replace({
+          widget: new CalloutWidget(
+            kind,
+            title,
+            bodyLines,
+            bFrom,
+            bTo,
+            onWikiLinkClick,
+            doesNoteExist
+          ),
+          block: true,
+        }).range(bFrom, bTo)
+      );
+      return false;
+    },
+  });
+
+  return Decoration.set(decos, true);
+}
+
+function createCalloutPreviewField(onWikiLinkClick, doesNoteExist) {
+  return StateField.define({
+    create(state) {
+      return buildCalloutDecorations(state, onWikiLinkClick, doesNoteExist);
+    },
+    update(decos, tr) {
+      if (
+        tr.docChanged ||
+        tr.selection ||
+        syntaxTree(tr.startState) !== syntaxTree(tr.state)
+      ) {
+        const next = buildCalloutDecorations(tr.state, onWikiLinkClick, doesNoteExist);
+        if (!tr.docChanged && decos.size === 0 && next.size === 0) {
+          return decos;
+        }
+        return next;
+      }
+      return decos;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+}
+
 class TableWidget extends WidgetType {
-  constructor(rawText, from, to, onWikiLinkClick) {
+  constructor(rawText, from, to, onWikiLinkClick, doesNoteExist) {
     super();
     this.rawText = rawText;
     this.from = from;
     this.to = to;
     this.onWikiLinkClick = onWikiLinkClick;
+    this.doesNoteExist = doesNoteExist;
   }
 
   eq(other) {
@@ -457,7 +755,7 @@ class TableWidget extends WidgetType {
     for (let c = 0; c < colCount; c++) {
       const th = document.createElement("th");
       if (alignments[c]) th.style.textAlign = alignments[c];
-      appendInlineMarkdown(th, headers[c] || "", this.onWikiLinkClick);
+      appendInlineMarkdown(th, headers[c] || "", this.onWikiLinkClick, this.doesNoteExist);
       hTr.appendChild(th);
     }
     thead.appendChild(hTr);
@@ -477,7 +775,7 @@ class TableWidget extends WidgetType {
         for (let c = 0; c < colCount; c++) {
           const td = document.createElement("td");
           if (alignments[c]) td.style.textAlign = alignments[c];
-          appendInlineMarkdown(td, cells[c] || "", this.onWikiLinkClick);
+          appendInlineMarkdown(td, cells[c] || "", this.onWikiLinkClick, this.doesNoteExist);
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
@@ -497,11 +795,16 @@ class TableWidget extends WidgetType {
   }
 
   ignoreEvent(event) {
-    return event.type === "mousedown" || event.type === "click";
+    return (
+      event.type === "mousedown" ||
+      event.type === "click" ||
+      event.type === "touchstart" ||
+      event.type === "touchmove"
+    );
   }
 }
 
-function buildTableDecorations(state, onWikiLinkClick) {
+function buildTableDecorations(state, onWikiLinkClick, doesNoteExist) {
   const decos = [];
   const doc = state.doc;
   const ranges = state.selection.ranges;
@@ -521,7 +824,7 @@ function buildTableDecorations(state, onWikiLinkClick) {
       const rawText = doc.sliceString(tFrom, tTo);
       decos.push(
         Decoration.replace({
-          widget: new TableWidget(rawText, tFrom, tTo, onWikiLinkClick),
+          widget: new TableWidget(rawText, tFrom, tTo, onWikiLinkClick, doesNoteExist),
           block: true,
         }).range(tFrom, tTo)
       );
@@ -532,10 +835,10 @@ function buildTableDecorations(state, onWikiLinkClick) {
   return Decoration.set(decos, true);
 }
 
-function createTablePreviewField(onWikiLinkClick) {
+function createTablePreviewField(onWikiLinkClick, doesNoteExist) {
   return StateField.define({
     create(state) {
-      return buildTableDecorations(state, onWikiLinkClick);
+      return buildTableDecorations(state, onWikiLinkClick, doesNoteExist);
     },
     update(decos, tr) {
       if (
@@ -544,7 +847,7 @@ function createTablePreviewField(onWikiLinkClick) {
         syntaxTree(tr.startState) !== syntaxTree(tr.state)
       ) {
         // Avoid rebuilding identical decorations when moving cursor far from any table
-        const next = buildTableDecorations(tr.state, onWikiLinkClick);
+        const next = buildTableDecorations(tr.state, onWikiLinkClick, doesNoteExist);
         if (!tr.docChanged && decos.size === 0 && next.size === 0) {
           return decos;
         }
@@ -580,7 +883,7 @@ function overlapsRangeList(from, to, ranges) {
   return false;
 }
 
-function createLivePreviewPlugin(onWikiLinkClick) {
+function createLivePreviewPlugin(onWikiLinkClick, doesNoteExist) {
   return ViewPlugin.fromClass(
     class {
       constructor(view) {
@@ -638,79 +941,25 @@ function createLivePreviewPlugin(onWikiLinkClick) {
               const line = doc.lineAt(nFrom);
               const isActive = activeLines.has(line.number);
 
-              // Fenced & Indented Code Blocks
+              // Fenced & Indented Code Blocks (active/editing state — collapsed FencedCode is handled by codeBlockPreviewField)
               if (name === "FencedCode" || name === "CodeBlock") {
                 codeRanges.push({ from: nFrom, to: nTo });
                 const startLine = doc.lineAt(nFrom).number;
                 const endLine = doc.lineAt(Math.max(nFrom, nTo - 1)).number;
 
-                // Check if any cursor/selection range intersects this code block
-                let blockActive = false;
-                for (let rIdx = 0; rIdx < state.selection.ranges.length; rIdx++) {
-                  const r = state.selection.ranges[rIdx];
-                  if (r.from <= nTo && r.to >= nFrom) {
-                    blockActive = true;
-                    break;
-                  }
-                }
-
-                const openLine = doc.line(startLine);
-                const closeLine = doc.line(endLine);
-                const openFenceMatch = openLine.text.match(/^\s*(?:```|~~~)\s*([^\s`~]*)/);
-                const hasOpenFence = name === "FencedCode" && !!openFenceMatch;
-                const hasCloseFence =
-                  name === "FencedCode" &&
-                  endLine > startLine &&
-                  /^\s*(?:```|~~~)\s*$/.test(closeLine.text);
-
-                const langLabel = (openFenceMatch && openFenceMatch[1]) || "code";
-
-                // Extract inner code text for the one-tap Copy button
-                const bodyStartLine = hasOpenFence ? startLine + 1 : startLine;
-                const bodyEndLine = hasCloseFence ? endLine - 1 : endLine;
-                const codeBodyText =
-                  bodyStartLine <= bodyEndLine
-                    ? doc.sliceString(doc.line(bodyStartLine).from, doc.line(bodyEndLine).to)
-                    : "";
-
                 for (let ln = startLine; ln <= endLine; ln++) {
                   if (codeBlockLines.has(ln)) continue;
                   codeBlockLines.add(ln);
                   const lObj = doc.line(ln);
-
-                  if (!blockActive && hasOpenFence && ln === startLine) {
-                    decos.push(
-                      Decoration.line({
-                        class: "cm-lp-code-block cm-lp-code-header-line",
-                      }).range(lObj.from)
-                    );
-                    safeReplace(lObj.from, lObj.to, {
-                      widget: new CodeHeaderWidget(langLabel, codeBodyText, lObj.from),
-                    });
-                  } else if (!blockActive && hasCloseFence && ln === endLine) {
-                    decos.push(
-                      Decoration.line({
-                        class: "cm-lp-code-fence-hidden",
-                      }).range(lObj.from)
-                    );
-                    safeReplace(lObj.from, lObj.to);
-                  } else {
-                    const classes = ["cm-lp-code-block"];
-                    const isFence =
-                      (hasOpenFence && ln === startLine) ||
-                      (hasCloseFence && ln === endLine);
-                    if (isFence) classes.push("cm-lp-code-fence-line");
-                    if (ln === startLine) classes.push("cm-lp-code-first");
-                    if (
-                      ln === endLine ||
-                      (!blockActive && hasCloseFence && ln === endLine - 1)
-                    ) {
-                      classes.push("cm-lp-code-last");
-                    }
-                    decos.push(
-                      Decoration.line({ class: classes.join(" ") }).range(lObj.from)
-                    );
+                  const classes = ["cm-lp-code-block"];
+                  if (/^\s*(?:```|~~~)/.test(lObj.text)) {
+                    classes.push("cm-lp-code-fence-line");
                   }
+                  if (ln === startLine) classes.push("cm-lp-code-first");
+                  if (ln === endLine) classes.push("cm-lp-code-last");
+                  decos.push(
+                    Decoration.line({ class: classes.join(" ") }).range(lObj.from)
+                  );
                 }
                 return false; // Don't parse markdown inside code blocks
               }
@@ -877,6 +1126,14 @@ function createLivePreviewPlugin(onWikiLinkClick) {
               const markerTo = bracketFrom + taskMatch[3].length + taskMatch[5].length;
               const checked = taskMatch[4].toLowerCase() === "x";
 
+              decos.push(
+                Decoration.line({
+                  class: checked
+                    ? "cm-lp-task-line cm-lp-task-line-done"
+                    : "cm-lp-task-line",
+                }).range(line.from)
+              );
+
               if (!isActive) {
                 safeReplace(markerFrom, markerTo, {
                   widget: new CheckboxWidget(checked, bracketFrom),
@@ -912,10 +1169,12 @@ function createLivePreviewPlugin(onWikiLinkClick) {
 
               const target = wm[1].trim();
               const label = (wm[2] || wm[1]).trim();
+              const isMissing =
+                typeof doesNoteExist === "function" ? !doesNoteExist(target) : false;
 
               if (!isActive) {
                 safeReplace(wFrom, wTo, {
-                  widget: new WikiLinkWidget(target, label, onWikiLinkClick),
+                  widget: new WikiLinkWidget(target, label, onWikiLinkClick, isMissing),
                 });
               } else {
                 safeMark(wFrom, wFrom + 2, "cm-lp-syntax");
@@ -1262,14 +1521,14 @@ const folioBaseTheme = EditorView.theme({
     borderLeftColor: "var(--md-primary)",
   },
   ".cm-activeLine": {
-    backgroundColor: "color-mix(in srgb, var(--md-primary) 9%, transparent)",
+    backgroundColor: "transparent",
   },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
     backgroundColor: "color-mix(in srgb, var(--md-primary) 28%, transparent)",
   },
 });
 
-function buildExtensions({ onDocChange, onWikiLinkClick }) {
+function buildExtensions({ onDocChange, onWikiLinkClick, doesNoteExist }) {
   const formattingKeymap = Prec.high(
     keymap.of([
       {
@@ -1318,8 +1577,10 @@ function buildExtensions({ onDocChange, onWikiLinkClick }) {
     syntaxHighlighting(folioHighlightStyle),
     EditorView.lineWrapping,
     placeholder("Start writing…"),
-    createTablePreviewField(onWikiLinkClick),
-    createLivePreviewPlugin(onWikiLinkClick),
+    createCodeBlockPreviewField(),
+    createCalloutPreviewField(onWikiLinkClick, doesNoteExist),
+    createTablePreviewField(onWikiLinkClick, doesNoteExist),
+    createLivePreviewPlugin(onWikiLinkClick, doesNoteExist),
     EditorView.updateListener.of((update) => {
       if (!update.docChanged) return;
       const isExternal = update.transactions.some((tr) =>
@@ -1337,8 +1598,9 @@ export function createEditor({
   initialDoc = "",
   onDocChange,
   onWikiLinkClick,
+  doesNoteExist,
 }) {
-  const extensions = buildExtensions({ onDocChange, onWikiLinkClick });
+  const extensions = buildExtensions({ onDocChange, onWikiLinkClick, doesNoteExist });
 
   const state = EditorState.create({
     doc: initialDoc,
